@@ -15,6 +15,7 @@
  */
 package com.sitewhere.event.influxwrite;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +27,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -35,7 +34,6 @@ import org.influxdb.dto.Query;
 import org.influxdb.dto.QueryResult;
 import org.joda.time.format.ISODateTimeFormat;
 
-import com.google.common.io.ByteStreams;
 import com.sitewhere.event.persistence.influxdb.InfluxDbDeviceAlert;
 import com.sitewhere.event.persistence.influxdb.InfluxDbDeviceCommandInvocation;
 import com.sitewhere.event.persistence.influxdb.InfluxDbDeviceCommandResponse;
@@ -86,23 +84,33 @@ public class InfluxWriteEndpoint implements HttpHandler {
     @Override
     public void handle(HttpExchange exchange) throws IOException {
 	try {
-	    String query = exchange.getRequestURI().getQuery();
-	    Matcher database = Pattern.compile("(?:^|&)db=([^&]*)").matcher(query == null ? "" : query);
+	    String query = exchange.getRequestURI().getQuery(), database = null;
+	    for (String param : query != null ? query.split("&") : new String[0]) {
+		if (param.startsWith("db=")) {
+		    database = param.substring(3);
+		    break;
+		}
+	    }
 	    IEventManagementTenantEngine tenantEngine;
 	    if (!"POST".equals(exchange.getRequestMethod())) {
 		LOGGER.warn("Received non-POST request on /write endpoint (ignored).");
 		respond(exchange, 405, "Method not allowed");
-	    } else if (!database.find()) {
+	    } else if (database == null) {
 		respond(exchange, 400, "Missing 'db' query parameter");
-	    } else if ((tenantEngine = TENANTS.get(database.group(1))) == null) {
-		LOGGER.warn(String.format("Write received for unknown InfluxDB database '%s'.", database.group(1)));
+	    } else if ((tenantEngine = TENANTS.get(database)) == null) {
+		LOGGER.warn(String.format("Write received for unknown InfluxDB database '%s'.", database));
 		respond(exchange, 404, "Unknown database");
 	    } else {
+		ByteArrayOutputStream body = new ByteArrayOutputStream();
+		byte[] chunk = new byte[4096];
+		for (int read; (read = exchange.getRequestBody().read(chunk)) != -1;) {
+		    body.write(chunk, 0, read);
+		}
 		List<Line> lines = new ArrayList<>();
-		for (String line : new String(ByteStreams.toByteArray(exchange.getRequestBody()), StandardCharsets.UTF_8)
-			.split("\n")) {
-		    if (!line.trim().isEmpty() && !line.trim().startsWith("#")) {
-			lines.add(new Line(line.trim()));
+		for (String line : new String(body.toByteArray(), StandardCharsets.UTF_8).split("\n")) {
+		    String trimmed = line.trim();
+		    if (trimmed.length() > 0 && !trimmed.startsWith("#")) {
+			lines.add(new Line(trimmed));
 		    }
 		}
 		LINES_RECEIVED.inc(lines.size());
@@ -244,45 +252,55 @@ public class InfluxWriteEndpoint implements HttpHandler {
 	return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
-    /** Line protocol entry, with its values named as in InfluxDB query results. */
+    /** Line protocol entry. */
     static class Line {
 
-	String measurement, type;
-	final Map<String, Object> values = new HashMap<>();
+	String measurement;
+	final Map<String, String> tags = new HashMap<>();
+	final Map<String, Object> fields = new HashMap<>();
+	Long timestampNanos;
 	private int pos = 0;
 
 	Line(String line) throws SiteWhereException {
 	    try {
-		List<String> head = split(next(line, false), ',', false);
-		measurement = unescape(head.get(0));
-		for (String tag : head.subList(1, head.size())) {
-		    List<String> pair = split(tag, '=', false);
-		    pair.removeIf(String::isEmpty);
-		    if (pair.size() != 2) {
-			throw new IllegalArgumentException("Invalid tag entry: " + tag);
+		String[] head = split(next(line, false), ',', true);
+		measurement = unescape(head[0]);
+		for (int i = 1; i < head.length; i++) {
+		    String[] pair = split(head[i], '=', false);
+		    if (pair.length != 2) {
+			throw new IllegalArgumentException("Invalid tag entry: " + head[i]);
 		    }
-		    String key = unescape(pair.get(0)), value = unescape(pair.get(1));
-		    values.put(key, value);
-		    type = key.equals(InfluxDbDeviceEvent.EVENT_TYPE) ? value : type;
+		    tags.put(unescape(pair[0]), unescape(pair[1]));
 		}
-		for (String field : split(next(line, true), ',', true)) {
-		    if (!field.isEmpty()) {
-			int eq = field.indexOf('=');
-			values.put(unescape(field.substring(0, eq)), value(field.substring(eq + 1)));
+		String section = next(line, true);
+		int start = 0;
+		boolean inQuotes = false;
+		for (int i = 0; i < section.length(); i++) {
+		    if (section.charAt(i) == '\\') {
+			i++;
+		    } else if (section.charAt(i) == '"') {
+			inQuotes = !inQuotes;
+		    } else if (section.charAt(i) == ',' && !inQuotes) {
+			field(section.substring(start, i));
+			start = i + 1;
 		    }
 		}
-		if (pos < line.length()) {
-		    long nanos = Long.parseLong(next(line, false));
-		    values.put("time", ISODateTimeFormat.dateTime().print(nanos / 1_000_000));
-		}
+		field(section.substring(start));
+		timestampNanos = pos < line.length() ? Long.parseLong(next(line, false)) : null;
 	    } catch (Exception e) {
 		throw new SiteWhereException("Unable to parse line protocol entry: " + line, e);
 	    }
 	}
 
 	IDeviceEvent toEvent() throws SiteWhereException {
+	    String type = tags.get(InfluxDbDeviceEvent.EVENT_TYPE);
 	    if (!InfluxDbDeviceEvent.COLLECTION_EVENTS.equals(measurement) || type == null) {
 		throw new SiteWhereException("Not an event: measurement '" + measurement + "', type '" + type + "'.");
+	    }
+	    Map<String, Object> values = new HashMap<>(tags);
+	    values.putAll(fields);
+	    if (timestampNanos != null) {
+		values.put("time", ISODateTimeFormat.dateTime().print(timestampNanos / 1_000_000));
 	    }
 	    switch (DeviceEventType.valueOf(type)) {
 	    case Measurement:
@@ -316,27 +334,38 @@ public class InfluxWriteEndpoint implements HttpHandler {
 	    return line.substring(start, pos);
 	}
 
-	/** Splits at the delimiters neither escaped nor (if quotes) quoted, keeping the escapes. */
-	private static List<String> split(String value, char delimiter, boolean quotes) {
+	private void field(String entry) {
+	    if (!entry.isEmpty()) {
+		int eq = entry.indexOf('=');
+		fields.put(unescape(entry.substring(0, eq)), value(entry.substring(eq + 1)));
+	    }
+	}
+
+	/** Splits at the delimiters not escaped, keeping the escapes. */
+	private static String[] split(String value, char delimiter, boolean keepEmpty) {
 	    List<String> parts = new ArrayList<>();
-	    int start = 0;
-	    boolean inQuotes = false;
-	    for (int i = 0; i < value.length(); i++) {
-		if (value.charAt(i) == '\\') {
-		    i++;
-		} else if (value.charAt(i) == '"' && quotes) {
-		    inQuotes = !inQuotes;
-		} else if (value.charAt(i) == delimiter && !inQuotes) {
-		    parts.add(value.substring(start, i));
-		    start = i + 1;
+	    StringBuilder current = new StringBuilder();
+	    for (int i = 0; i <= value.length(); i++) {
+		if (i == value.length() || value.charAt(i) == delimiter) {
+		    if (keepEmpty || current.length() > 0) {
+			parts.add(current.toString());
+		    }
+		    current.setLength(0);
+		} else if (value.charAt(i) == '\\' && i + 1 < value.length()) {
+		    current.append(value.charAt(i)).append(value.charAt(++i));
+		} else {
+		    current.append(value.charAt(i));
 		}
 	    }
-	    parts.add(value.substring(start));
-	    return parts;
+	    return parts.toArray(new String[0]);
 	}
 
 	private static String unescape(String value) {
-	    return value.replaceAll("(?s)\\\\(.)", "$1");
+	    StringBuilder result = new StringBuilder();
+	    for (int i = 0; i < value.length(); i++) {
+		result.append(value.charAt(value.charAt(i) == '\\' && i + 1 < value.length() ? ++i : i));
+	    }
+	    return result.toString();
 	}
 
 	private static Object value(String raw) {
