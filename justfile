@@ -36,3 +36,7 @@ test *services:
     ./gradlew {{ if services == "" { "test" } else { prepend(":", append(":test", services)) } }}
 
 all: push
+
+# CPU and allocation of a POST /write on event-management: desync-influx version vs current (InfluxWriteBench)
+bench-influxwrite:
+    INFLUXWRITE_BENCH=1 ./gradlew :service-event-management:cleanTest :service-event-management:test --tests '*InfluxWriteBench' -i | grep '^ *BENCH'
