@@ -32,11 +32,4 @@ public interface IEventManagementMicroservice extends
      * @return
      */
     public IDeviceManagement getDeviceManagement();
-
-    /** Tenant engines owning InfluxDB databases, to route the forwarded writes. */
-    public void registerInfluxDatabase(String database, IEventManagementTenantEngine tenantEngine);
-
-    public void unregisterInfluxDatabase(String database);
-
-    public IEventManagementTenantEngine getTenantEngineForInfluxDatabase(String database);
 }

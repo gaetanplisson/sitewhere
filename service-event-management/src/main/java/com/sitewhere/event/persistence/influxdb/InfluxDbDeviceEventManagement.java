@@ -22,12 +22,14 @@ import java.util.UUID;
 
 import org.influxdb.dto.Point;
 
+import com.google.common.base.Strings;
 import com.google.inject.Inject;
-import com.sitewhere.event.influxwrite.InfluxSubscriptionManager;
+import com.google.inject.Provider;
+import com.sitewhere.event.influxwrite.InfluxWriteEndpoint;
 import com.sitewhere.event.persistence.DeviceEventManagementPersistence;
 import com.sitewhere.event.spi.microservice.IEventManagementMicroservice;
+import com.sitewhere.event.spi.microservice.IEventManagementTenantEngine;
 import com.sitewhere.influxdb.InfluxDbClient;
-import com.sitewhere.influxdb.InfluxDbConfiguration;
 import com.sitewhere.microservice.api.device.IDeviceManagement;
 import com.sitewhere.microservice.api.event.IDeviceEventManagement;
 import com.sitewhere.microservice.lifecycle.TenantEngineLifecycleComponent;
@@ -76,7 +78,7 @@ public class InfluxDbDeviceEventManagement extends TenantEngineLifecycleComponen
     /** Client */
     private InfluxDbClient client;
 
-    /** Client for command invocations (env SITEWHERE_INFLUX_COMMANDS_HOST="host[:port]", else same as client) */
+    /** Client for command invocations: env SITEWHERE_INFLUX_COMMANDS_HOST="host[:port]", else the same */
     private InfluxDbClient commandClient;
 
     /**
@@ -89,29 +91,17 @@ public class InfluxDbDeviceEventManagement extends TenantEngineLifecycleComponen
     private final String ASSIGNMENT_META_DATA_RETENTION_POLICY = "INFLUX_RETENTION_POLICY";
 
     @Inject
-    public InfluxDbDeviceEventManagement(InfluxDbClient client) {
+    public InfluxDbDeviceEventManagement(InfluxDbClient client, Provider<InfluxDbClient> clients) {
 	super(LifecycleComponentType.DataStore);
 	this.client = client;
-	this.commandClient = createCommandClient(client, System.getenv("SITEWHERE_INFLUX_COMMANDS_HOST"));
-    }
-
-    protected static InfluxDbClient createCommandClient(InfluxDbClient client, String address) {
-	if (address == null || address.isEmpty()) {
-	    return client;
+	String commands = System.getenv("SITEWHERE_INFLUX_COMMANDS_HOST");
+	this.commandClient = Strings.isNullOrEmpty(commands) ? client : clients.get();
+	if (commandClient != client) {
+	    String[] hostPort = commands.split(":");
+	    commandClient.getConfiguration().setHostname(hostPort[0]);
+	    commandClient.getConfiguration().setPort(
+		    hostPort.length > 1 ? Integer.parseInt(hostPort[1]) : commandClient.getConfiguration().getPort());
 	}
-	InfluxDbConfiguration src = client.getConfiguration(), cfg = new InfluxDbConfiguration(client);
-	String[] hostPort = address.split(":");
-	cfg.setHostname(hostPort[0]);
-	cfg.setPort(hostPort.length > 1 ? Integer.parseInt(hostPort[1]) : src.getPort());
-	cfg.setUsername(src.getUsername());
-	cfg.setPassword(src.getPassword());
-	cfg.setDatabase(src.getDatabase());
-	cfg.setRetention(src.getRetention());
-	cfg.setEnableBatch(src.isEnableBatch());
-	cfg.setBatchChunkSize(src.getBatchChunkSize());
-	cfg.setBatchIntervalMs(src.getBatchIntervalMs());
-	cfg.setLogLevel(src.getLogLevel());
-	return new InfluxDbClient(cfg);
     }
 
     /*
@@ -131,6 +121,8 @@ public class InfluxDbDeviceEventManagement extends TenantEngineLifecycleComponen
      */
     @Override
     public void initialize(ILifecycleProgressMonitor monitor) throws SiteWhereException {
+	InfluxWriteEndpoint.TENANTS.put(getClient().getConfiguration().getDatabase(),
+		(IEventManagementTenantEngine) getTenantEngine());
 	getClient().initialize(monitor);
 	if (commandClient != client) commandClient.initialize(monitor);
     }
@@ -153,32 +145,29 @@ public class InfluxDbDeviceEventManagement extends TenantEngineLifecycleComponen
     }
 
     /**
-     * Create (or fix) the subscription copying the writes of the tenant database
-     * to the /write endpoint, which feeds the outbound topics. Runs before the
-     * persistence pipeline starts, so that no write precedes it. A failure is
-     * logged, not thrown: persistence keeps working, but nothing reaches outbound
-     * until the subscription exists.
+     * Creates (or fixes) the subscription forwarding the writes of the database to
+     * InfluxWriteEndpoint, before the persistence pipeline starts. A failure only
+     * stops the events from reaching the outbound topics.
      */
     protected void ensureOutboundSubscription(InfluxDbClient client) {
 	String database = client.getConfiguration().getDatabase();
 	try {
 	    IMicroservice<?, ?> microservice = getTenantEngine().getMicroservice();
-	    String destination = InfluxSubscriptionManager.resolveDestination(
-		    System.getenv(InfluxSubscriptionManager.DESTINATION_ENV),
-		    InfluxSubscriptionManager.defaultDestination(microservice.getIdentifier().getPath(),
-			    microservice.getInstanceSettings().getKubernetesNamespace(),
-			    microservice.getInstanceConfiguration().getInfrastructure().getMetrics().getHttpPort(),
-			    database));
-	    if (destination == null) {
-		getLogger().info(String.format("InfluxDB subscription management disabled by %s.",
-			InfluxSubscriptionManager.DESTINATION_ENV));
+	    String destination = String.format("http://%s.%s:%d%s?db=%s", microservice.getIdentifier().getPath(),
+		    microservice.getInstanceSettings().getKubernetesNamespace(),
+		    microservice.getInstanceConfiguration().getInfrastructure().getMetrics().getHttpPort(),
+		    InfluxWriteEndpoint.PATH, database);
+	    String override = Strings.nullToEmpty(System.getenv("SITEWHERE_INFLUX_SUBSCRIPTION_URL")).trim();
+	    if (override.equalsIgnoreCase("disabled")) {
+		getLogger().info("InfluxDB subscription management disabled by SITEWHERE_INFLUX_SUBSCRIPTION_URL.");
 		return;
 	    }
+	    destination = override.isEmpty() ? destination : override;
 	    String retention = client.getConfiguration().getRetention();
-	    InfluxSubscriptionManager.Action action = new InfluxSubscriptionManager(client.getInflux()::query)
-		    .ensureSubscription(database, retention, destination);
+	    String action = InfluxWriteEndpoint.ensureSubscription(client.getInflux()::query, database, retention,
+		    destination);
 	    getLogger().info(String.format("InfluxDB subscription '%s' on \"%s\".\"%s\" -> %s: %s",
-		    InfluxSubscriptionManager.SUBSCRIPTION_NAME, database, retention, destination, action));
+		    InfluxWriteEndpoint.SUBSCRIPTION_NAME, database, retention, destination, action));
 	} catch (Throwable t) {
 	    getLogger().error(String.format(
 		    "Unable to create the InfluxDB subscription of '%s': no event will reach the outbound topics.",

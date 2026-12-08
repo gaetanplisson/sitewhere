@@ -15,7 +15,6 @@
  */
 package com.sitewhere.event.microservice;
 
-import java.util.concurrent.ConcurrentHashMap;
 import javax.enterprise.context.ApplicationScoped;
 
 import com.sitewhere.event.configuration.EventManagementConfiguration;
@@ -52,9 +51,6 @@ public class EventManagementMicroservice extends
 
     /** Device management API channel */
     private IDeviceManagement deviceManagement;
-
-    /** Map of InfluxDB database names to tenant engines */
-    private ConcurrentHashMap<String, IEventManagementTenantEngine> tenantEnginesByInfluxDatabase = new ConcurrentHashMap<>();
 
     /*
      * (non-Javadoc)
@@ -111,8 +107,7 @@ public class EventManagementMicroservice extends
 
 	// Create GRPC components.
 	createGrpcComponents();
-
-	getMetricsServer().registerEndpoint(new InfluxWriteEndpoint(this));
+	getMetricsServer().registerEndpoint(InfluxWriteEndpoint.PATH, new InfluxWriteEndpoint());
 
 	// Create step that will start components.
 	ICompositeLifecycleStep init = new CompositeLifecycleStep("Initialize " + getName());
@@ -194,23 +189,5 @@ public class EventManagementMicroservice extends
 
     public IEventManagementGrpcServer getEventManagementGrpcServer() {
 	return eventManagementGrpcServer;
-    }
-
-    @Override
-    public void registerInfluxDatabase(String database, IEventManagementTenantEngine tenantEngine) {
-	tenantEnginesByInfluxDatabase.put(database, tenantEngine);
-	getLogger().info(String.format("Registered tenant engine '%s' for InfluxDB database '%s'.",
-		tenantEngine.getTenantResource().getMetadata().getName(), database));
-    }
-
-    @Override
-    public void unregisterInfluxDatabase(String database) {
-	tenantEnginesByInfluxDatabase.remove(database);
-	getLogger().info(String.format("Unregistered tenant engine for InfluxDB database '%s'.", database));
-    }
-
-    @Override
-    public IEventManagementTenantEngine getTenantEngineForInfluxDatabase(String database) {
-	return tenantEnginesByInfluxDatabase.get(database);
     }
 }

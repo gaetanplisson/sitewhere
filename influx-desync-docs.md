@@ -1,5 +1,16 @@
 # Changements : écriture unique InfluxDB et retour par subscription (branche `desync-influx`)
 
+> **Branche `desync-min`** : même logique, code condensé. Correspondances avec les noms ci-dessous :
+>
+> | `desync-influx` | `desync-min` |
+> |---|---|
+> | `InfluxLine`, `InfluxLineProtocol`, `InfluxWriteEventConverter` | `InfluxWriteEndpoint.Line` (parsing dans le constructeur, `toEvent()`), contexte dans `InfluxWriteEndpoint.context` |
+> | `InfluxSubscriptionManager` | `InfluxWriteEndpoint.ensureSubscription` (statique), destination calculée dans `InfluxDbDeviceEventManagement.ensureOutboundSubscription` |
+> | `IMetricsHttpEndpoint` (core) | `IMetricsServer.registerEndpoint(path, HttpHandler)` ; `InfluxWriteEndpoint` est le `HttpHandler` |
+> | `register`/`unregister`/`getTenantEngineForInfluxDatabase` | map statique `InfluxWriteEndpoint.TENANTS` : remplie dans `InfluxDbDeviceEventManagement.initialize`, vidée dans `EventManagementTenantEngine.tenantStop` |
+> | `KafkaEventPersistenceTriggers.forwardToKafka` | `getDelegate() instanceof InfluxDbDeviceEventManagement` dans `forwardEvents` |
+> | `createCommandClient` (copie des champs) | second client fourni par le `Provider<InfluxDbClient>` de Guice, hôte/port remplacés |
+
 ## Flux avant
 
 Un événement arrive par le topic **Kafka inbound**, traverse le pipeline et arrive

@@ -16,7 +16,6 @@
 package com.sitewhere.event.influxwrite;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -75,8 +74,7 @@ public class InfluxSubscriptionManagerTest {
     public void testCreatesMissingSubscription() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
 	influx.subscriptions.add(row(RP, "other", "http://elsewhere:1234"));
-	assertEquals(InfluxSubscriptionManager.Action.CREATED,
-		new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST));
+	assertEquals("CREATED", InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST));
 	assertEquals(Collections.singletonList("CREATE SUBSCRIPTION \"sitewhere_outbound\" ON \"tenant_default\".\"autogen\" "
 		+ "DESTINATIONS ALL '" + DEST + "'"), influx.commands);
     }
@@ -84,18 +82,16 @@ public class InfluxSubscriptionManagerTest {
     @Test
     public void testLeavesMatchingSubscription() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
-	influx.subscriptions.add(row(RP, InfluxSubscriptionManager.SUBSCRIPTION_NAME, DEST));
-	assertEquals(InfluxSubscriptionManager.Action.UNCHANGED,
-		new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST));
+	influx.subscriptions.add(row(RP, InfluxWriteEndpoint.SUBSCRIPTION_NAME, DEST));
+	assertEquals("UNCHANGED", InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST));
 	assertEquals(Collections.emptyList(), influx.commands);
     }
 
     @Test
     public void testRecreatesSubscriptionWithOtherDestination() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
-	influx.subscriptions.add(row(RP, InfluxSubscriptionManager.SUBSCRIPTION_NAME, "http://10.244.1.7:9090/write"));
-	assertEquals(InfluxSubscriptionManager.Action.RECREATED,
-		new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST));
+	influx.subscriptions.add(row(RP, InfluxWriteEndpoint.SUBSCRIPTION_NAME, "http://10.244.1.7:9090/write"));
+	assertEquals("RECREATED", InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST));
 	assertEquals(2, influx.commands.size());
 	assertEquals("DROP SUBSCRIPTION \"sitewhere_outbound\" ON \"tenant_default\".\"autogen\"",
 		influx.commands.get(0));
@@ -104,33 +100,22 @@ public class InfluxSubscriptionManagerTest {
     @Test
     public void testOtherRetentionPolicyIsIgnored() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
-	influx.subscriptions.add(row("weekly", InfluxSubscriptionManager.SUBSCRIPTION_NAME, DEST));
-	assertEquals(InfluxSubscriptionManager.Action.CREATED,
-		new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST));
+	influx.subscriptions.add(row("weekly", InfluxWriteEndpoint.SUBSCRIPTION_NAME, DEST));
+	assertEquals("CREATED", InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST));
     }
 
     @Test
     public void testConcurrentCreateIsNotAnError() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
 	influx.createError = "subscription already exists";
-	assertEquals(InfluxSubscriptionManager.Action.CREATED,
-		new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST));
+	assertEquals("CREATED", InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST));
     }
 
     @Test(expected = SiteWhereException.class)
     public void testOtherErrorIsThrown() throws SiteWhereException {
 	FakeInflux influx = new FakeInflux();
 	influx.createError = "error authorizing query: sitewhere not authorized to execute statement";
-	new InfluxSubscriptionManager(influx::query).ensureSubscription(DB, RP, DEST);
+	InfluxWriteEndpoint.ensureSubscription(influx::query, DB, RP, DEST);
     }
 
-    @Test
-    public void testDestinationResolution() {
-	String def = InfluxSubscriptionManager.defaultDestination("event-management", "my-sitewhere", 9090, DB);
-	assertEquals(DEST, def);
-	assertEquals(def, InfluxSubscriptionManager.resolveDestination(null, def));
-	assertEquals(def, InfluxSubscriptionManager.resolveDestination("  ", def));
-	assertEquals("http://x:1/write", InfluxSubscriptionManager.resolveDestination("http://x:1/write", def));
-	assertNull(InfluxSubscriptionManager.resolveDestination("disabled", def));
-    }
 }

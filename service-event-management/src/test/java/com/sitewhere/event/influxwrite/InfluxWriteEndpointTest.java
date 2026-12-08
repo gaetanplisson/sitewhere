@@ -16,6 +16,7 @@
 package com.sitewhere.event.influxwrite;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -107,9 +108,6 @@ public class InfluxWriteEndpointTest {
 	final IEventManagementMicroservice microservice = proxy(IEventManagementMicroservice.class,
 		new InvocationHandler() {
 		    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-			if ("getTenantEngineForInfluxDatabase".equals(method.getName())) {
-			    return DATABASE.equals(args[0]) ? tenantEngine : null;
-			}
 			if ("getSystemUser".equals(method.getName())) {
 			    return systemUser;
 			}
@@ -137,15 +135,16 @@ public class InfluxWriteEndpointTest {
 
 	this.delivered = recording.getDelivered();
 
-	InfluxWriteEndpoint endpoint = new InfluxWriteEndpoint(microservice);
+	InfluxWriteEndpoint.TENANTS.put(DATABASE, tenantEngine);
 	this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-	this.server.createContext(InfluxWriteEndpoint.WRITE_PATH, endpoint.createHandler());
+	this.server.createContext(InfluxWriteEndpoint.PATH, new InfluxWriteEndpoint());
 	this.server.start();
     }
 
     @After
     public void stop() {
 	this.server.stop(0);
+	InfluxWriteEndpoint.TENANTS.clear();
     }
 
     @Test
@@ -217,6 +216,15 @@ public class InfluxWriteEndpointTest {
 	assertEquals(0, delivered.size());
     }
 
+    @Test
+    public void testPayloadWithCommentsAndBlankLines() throws Exception {
+	String payload = "# forwarded by influxdb\n\n"
+		+ "events,type=Measurement,device=d0 eid=\"id-1\",mxname=a,mxvalue=1.0 1000000000000000000\n"
+		+ "events,type=Measurement,device=d1 eid=\"id-2\",mxname=b,mxvalue=2.0 1000000000000000001\n";
+	// Comments and blank lines are skipped, the two lines are parsed: no 400
+	assertNotEquals(400, post("db=" + DATABASE, payload).getResponseCode());
+    }
+
     /** Device known by the fake device management. */
     private static Device device() {
 	Device device = new Device();
@@ -241,7 +249,7 @@ public class InfluxWriteEndpointTest {
     /** Open a connection to the embedded server. */
     private HttpURLConnection openConnection(String query, String method) throws Exception {
 	URL url = new URL(String.format("http://127.0.0.1:%d%s%s", server.getAddress().getPort(),
-		InfluxWriteEndpoint.WRITE_PATH, query.isEmpty() ? "" : "?" + query));
+		InfluxWriteEndpoint.PATH, query.isEmpty() ? "" : "?" + query));
 	HttpURLConnection connection = (HttpURLConnection) url.openConnection();
 	connection.setRequestMethod(method);
 	connection.setConnectTimeout(5000);

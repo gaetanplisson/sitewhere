@@ -18,11 +18,10 @@ package com.sitewhere.event.kafka;
 import java.util.List;
 
 import com.sitewhere.event.DeviceEventManagementDecorator;
-import com.sitewhere.event.configuration.providers.TimeSeriesProvider;
+import com.sitewhere.event.persistence.influxdb.InfluxDbDeviceEventManagement;
 import com.sitewhere.event.processing.OutboundPayloadEnrichmentLogic;
 import com.sitewhere.event.spi.microservice.IEventManagementTenantEngine;
 import com.sitewhere.microservice.api.event.IDeviceEventManagement;
-import com.sitewhere.microservice.datastore.DatastoreDefinition;
 import com.sitewhere.spi.SiteWhereException;
 import com.sitewhere.spi.device.event.IDeviceAlert;
 import com.sitewhere.spi.device.event.IDeviceCommandInvocation;
@@ -45,21 +44,8 @@ import com.sitewhere.spi.device.event.request.IDeviceStateChangeCreateRequest;
  */
 public class KafkaEventPersistenceTriggers extends DeviceEventManagementDecorator {
 
-    private boolean forwardToKafka = true;
-
     public KafkaEventPersistenceTriggers(IEventManagementTenantEngine tenantEngine, IDeviceEventManagement delegate) {
 	super(delegate);
-	setTenantEngine(tenantEngine);
-	try {
-	    // With InfluxDB, its subscriptions trigger the outbound logic through /write
-	    DatastoreDefinition datastore = tenantEngine.getInjector().getInstance(DatastoreDefinition.class);
-	    if (TimeSeriesProvider.INFLUX_DB.equals(datastore.getType())) {
-		this.forwardToKafka = false;
-		getLogger().info("Events will be forwarded to outbound processing via InfluxDB write forwarder.");
-	    }
-	} catch (Throwable t) {
-	    getLogger().warn("Unable to resolve datastore type, defaulting to direct event forwarding.", t);
-	}
     }
 
     /**
@@ -72,8 +58,8 @@ public class KafkaEventPersistenceTriggers extends DeviceEventManagementDecorato
      */
     protected <T extends IDeviceEvent> List<T> forwardEvents(IDeviceEventContext context, List<T> events)
 	    throws SiteWhereException {
-	if (!forwardToKafka) {
-	    return events;
+	if (getDelegate() instanceof InfluxDbDeviceEventManagement) {
+	    return events; // Forwarded by the InfluxDB subscription, see InfluxWriteEndpoint
 	}
 	getLogger().debug(String.format("Forwarding %d events to outbound topic.", events.size()));
 	for (T event : events) {

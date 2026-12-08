@@ -74,7 +74,7 @@ Avec ce déploiement, la chaîne du correctif est testable de bout en bout :
    datastore time-series (référence `influxdb` de la config d'instance) ;
 2. un event persisté par event-management est écrit **une seule fois** dans
    InfluxDB et n'est pas poussé directement au topic outbound
-   (`KafkaEventPersistenceTriggers.forwardToKafka = false`) ;
+   (`KafkaEventPersistenceTriggers.forwardEvents` ne fait rien avec InfluxDB) ;
 3. la **subscription InfluxDB** doit être créée sur la base du tenant
    (`tenant_<tenant-id>`) pour renvoyer les lignes au `/write` du serveur de
    métriques d'event-management — sans elle, rien n'arrive sur
@@ -88,8 +88,8 @@ influx -execute "CREATE SUBSCRIPTION sitewhere_outbound ON \"tenant_<tenant-id>\
    `just check-influx-subscriptions [tenant]` vérifie qu'elle existe et qu'elle
    vise bien event-management (son service, ou l'IP de son pod courant) ;
 
-4. le retour au `/write` reconstruit l'événement (`InfluxLineProtocol`,
-   `InfluxWriteEventConverter`) puis livre le payload enrichi au topic
+4. le retour au `/write` reconstruit l'événement (`InfluxWriteEndpoint.Line`,
+   `toEvent()`) puis livre le payload enrichi au topic
    `outbound-events` (vérifiable avec kafka-ui, interfaces déployées par
    `deploy`) ;
 5. les compteurs Prometheus `sitewhere_influxwrite_*` exposés sur le port

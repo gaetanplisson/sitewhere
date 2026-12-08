@@ -18,7 +18,6 @@ package com.sitewhere.event.influxwrite;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 
-import java.util.List;
 import java.util.UUID;
 
 import org.junit.Test;
@@ -42,10 +41,7 @@ public class InfluxWriteEventConverterTest {
 	String line = String.format(
 		"events,assignment=%s,device=%s,type=Measurement eid=\"%s\",mxname=\"engine.temp\",mxvalue=23.4,rcvdate=\"2021-11-08T10:15:30.000+01:00\" 1636360530000000000",
 		ASSIGNMENT_ID, DEVICE_ID, EVENT_ID);
-	List<InfluxLine> lines = InfluxLineProtocol.parsePayload(line);
-	assertEquals(1, lines.size());
-
-	IDeviceEvent event = InfluxWriteEventConverter.parseEvent(lines.get(0));
+	IDeviceEvent event = new InfluxWriteEndpoint.Line(line).toEvent();
 	assertNotNull(event);
 	assertEquals(DeviceEventType.Measurement, event.getEventType());
 	assertEquals(EVENT_ID, event.getId());
@@ -59,7 +55,7 @@ public class InfluxWriteEventConverterTest {
 	String line = String.format(
 		"events,assignment=%s,device=%s,type=Location eid=\"%s\",latitude=45.75,longitude=4.85,elevation=137i,rcvdate=\"2021-11-08T10:15:30.000+01:00\" 1636360530000000000",
 		ASSIGNMENT_ID, DEVICE_ID, EVENT_ID);
-	IDeviceEvent event = InfluxWriteEventConverter.parseEvent(InfluxLineProtocol.parsePayload(line).get(0));
+	IDeviceEvent event = new InfluxWriteEndpoint.Line(line).toEvent();
 	assertEquals(DeviceEventType.Location, event.getEventType());
     }
 
@@ -68,7 +64,7 @@ public class InfluxWriteEventConverterTest {
 	String line = String.format(
 		"events,alert=engine.overheat,assignment=%s,device=%s,level=Warning,source=Device,type=Alert eid=\"%s\",message=\"Engine\\ temperature\\ exceeded\",rcvdate=\"2021-11-08T10:15:30.000+01:00\" 1636360530000000000",
 		ASSIGNMENT_ID, DEVICE_ID, EVENT_ID);
-	IDeviceEvent event = InfluxWriteEventConverter.parseEvent(InfluxLineProtocol.parsePayload(line).get(0));
+	IDeviceEvent event = new InfluxWriteEndpoint.Line(line).toEvent();
 	assertEquals(DeviceEventType.Alert, event.getEventType());
     }
 
@@ -77,13 +73,12 @@ public class InfluxWriteEventConverterTest {
 	String line = String.format(
 		"events,assignment=%s,device=%s,type=StateChange eid=\"%s\",previous=\"idle\",sc_attribute=state,sc_type=engine,updated=\"running\",rcvdate=\"2021-11-08T10:15:30.000+01:00\" 1636360530000000000",
 		ASSIGNMENT_ID, DEVICE_ID, EVENT_ID);
-	IDeviceEvent event = InfluxWriteEventConverter.parseEvent(InfluxLineProtocol.parsePayload(line).get(0));
+	IDeviceEvent event = new InfluxWriteEndpoint.Line(line).toEvent();
 	assertEquals(DeviceEventType.StateChange, event.getEventType());
     }
 
     @Test(expected = SiteWhereException.class)
     public void testNonEventsMeasurementRejected() throws SiteWhereException {
-	InfluxLineProtocol.parsePayload("other,device=d0 value=1.0").get(0);
-	InfluxWriteEventConverter.parseEvent(InfluxLineProtocol.parsePayload("other,device=d0 value=1.0").get(0));
+	new InfluxWriteEndpoint.Line("other,device=d0 value=1.0").toEvent();
     }
 }
